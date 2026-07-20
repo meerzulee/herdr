@@ -795,6 +795,10 @@ impl App {
         >,
     ) -> io::Result<Self> {
         let mut app = Self::new(config, true, config_diagnostic, api_rx, event_hub);
+        // Handoff imports bypass normal session restoration, but they still become
+        // persistent servers. Reload plugins now because `Self::new(..., true, ...)`
+        // intentionally skips them for monolithic no-session mode.
+        app.state.installed_plugins = load_plugin_registry(false);
         let (workspaces, terminals, runtimes) = crate::persist::restore_handoff(
             snapshot,
             config.advanced.scrollback_limit_bytes,
@@ -1861,6 +1865,57 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("herdr-{name}-{}-{stamp}", std::process::id()))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn handoff_import_reloads_persisted_plugins() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("handoff-plugin-registry");
+        let old_config_home = std::env::var_os("XDG_CONFIG_HOME");
+        let old_session = std::env::var_os(crate::session::SESSION_ENV_VAR);
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let manifest_path = format!(
+            "{}/tests/fixtures/plugin-smoke/herdr-plugin.toml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let plugin = load_plugin_manifest(&manifest_path, true).unwrap();
+        crate::persist::plugin_registry::update(|plugins| plugins.push(plugin)).unwrap();
+        let snapshot = crate::persist::SessionSnapshot {
+            version: 3,
+            workspaces: Vec::new(),
+            active: None,
+            selected: 0,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: std::collections::HashSet::new(),
+        };
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut imports = std::collections::HashMap::new();
+
+        let app = App::new_from_handoff(
+            &Config::default(),
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+            &snapshot,
+            &mut imports,
+        )
+        .unwrap();
+
+        assert!(app.state.installed_plugins.contains_key("example.smoke"));
+
+        match old_config_home {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        match old_session {
+            Some(value) => std::env::set_var(crate::session::SESSION_ENV_VAR, value),
+            None => std::env::remove_var(crate::session::SESSION_ENV_VAR),
+        }
+        let _ = std::fs::remove_dir_all(config_home);
     }
 
     #[cfg(windows)]
