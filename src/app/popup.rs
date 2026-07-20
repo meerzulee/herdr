@@ -181,6 +181,7 @@ impl App {
             terminal_id,
             width: geometry.width,
             height: geometry.height,
+            pinned: false,
         });
         self.state.mode = Mode::Terminal;
         Ok(())
@@ -205,6 +206,7 @@ impl App {
             terminal_id: terminal_id.clone(),
             width: None,
             height: None,
+            pinned: false,
         });
         (pane_id, terminal_id)
     }
@@ -236,6 +238,7 @@ mod tests {
             terminal_id,
             width: None,
             height: None,
+            pinned: false,
         });
         app
     }

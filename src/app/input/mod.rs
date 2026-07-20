@@ -418,11 +418,42 @@ impl App {
     }
 
     fn handle_popup_mouse(&mut self, mouse: MouseEvent) {
-        let Some((_outer, inner)) =
+        let Some((outer, inner)) =
             crate::ui::popup_pane_rects(&self.state, self.state.view.terminal_area)
         else {
             return;
         };
+        let primary_press = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
+        if primary_press
+            && crate::ui::popup_pin_rect(&self.state, self.state.view.terminal_area).is_some_and(
+                |rect| {
+                    mouse.column >= rect.x
+                        && mouse.column < rect.x.saturating_add(rect.width)
+                        && mouse.row >= rect.y
+                        && mouse.row < rect.y.saturating_add(rect.height)
+                },
+            )
+        {
+            if let Some(popup) = self.state.popup_pane.as_mut() {
+                popup.pinned = !popup.pinned;
+            }
+            return;
+        }
+        let outside = mouse.column < outer.x
+            || mouse.column >= outer.x.saturating_add(outer.width)
+            || mouse.row < outer.y
+            || mouse.row >= outer.y.saturating_add(outer.height);
+        if outside {
+            let pinned = self
+                .state
+                .popup_pane
+                .as_ref()
+                .is_some_and(|popup| popup.pinned);
+            if primary_press && !pinned {
+                self.close_popup_pane();
+            }
+            return;
+        }
         if mouse.column < inner.x
             || mouse.column >= inner.x.saturating_add(inner.width)
             || mouse.row < inner.y
@@ -837,6 +868,73 @@ fn wait_for_file(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn popup_mouse_test_app() -> App {
+        let mut app = app_for_mouse_test();
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(40, 10);
+        app.install_test_popup_runtime(runtime);
+        app
+    }
+
+    #[tokio::test]
+    async fn popup_outside_primary_press_closes_when_unpinned() {
+        let mut app = popup_mouse_test_app();
+        let (outer, _inner) =
+            crate::ui::popup_pane_rects(&app.state, app.state.view.terminal_area).unwrap();
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            outer.x.saturating_sub(1),
+            outer.y,
+        ));
+
+        assert!(app.state.popup_pane.is_none());
+    }
+
+    #[tokio::test]
+    async fn pinned_popup_ignores_outside_primary_press() {
+        let mut app = popup_mouse_test_app();
+        app.state.popup_pane.as_mut().unwrap().pinned = true;
+        let (outer, _inner) =
+            crate::ui::popup_pane_rects(&app.state, app.state.view.terminal_area).unwrap();
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            outer.x.saturating_sub(1),
+            outer.y,
+        ));
+
+        assert!(app
+            .state
+            .popup_pane
+            .as_ref()
+            .is_some_and(|popup| popup.pinned));
+    }
+
+    #[tokio::test]
+    async fn popup_pin_control_toggles_on_primary_press() {
+        let mut app = popup_mouse_test_app();
+        let pin = crate::ui::popup_pin_rect(&app.state, app.state.view.terminal_area).unwrap();
+        let click = mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            pin.x.saturating_add(1),
+            pin.y,
+        );
+
+        app.handle_mouse(click);
+        assert!(app
+            .state
+            .popup_pane
+            .as_ref()
+            .is_some_and(|popup| popup.pinned));
+
+        app.handle_mouse(click);
+        assert!(app
+            .state
+            .popup_pane
+            .as_ref()
+            .is_some_and(|popup| !popup.pinned));
+    }
 
     fn test_app() -> App {
         App::new(

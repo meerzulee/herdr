@@ -9,7 +9,7 @@ use ratatui::{
 use super::scrollbar::{render_pane_scrollbar, should_show_scrollbar};
 #[cfg(test)]
 use super::text::display_width;
-use super::text::truncate_end;
+use super::text::{display_width_u16, truncate_end};
 use super::widgets::panel_contrast_fg;
 use crate::app::state::Palette;
 use crate::app::{AppState, Mode};
@@ -373,6 +373,27 @@ pub(crate) fn popup_pane_rects(app: &AppState, area: Rect) -> Option<(Rect, Rect
         .map(|geometry| (geometry.outer, geometry.inner))
 }
 
+const POPUP_PIN_LABEL: &str = " Pin [ ] ";
+const POPUP_PINNED_LABEL: &str = " Pin [✓] ";
+
+pub(crate) fn popup_pin_rect(app: &AppState, area: Rect) -> Option<Rect> {
+    let (outer, _inner) = popup_pane_rects(app, area)?;
+    let width = display_width_u16(POPUP_PIN_LABEL);
+    if outer.width <= width.saturating_add(2) {
+        return None;
+    }
+    Some(Rect::new(
+        outer
+            .x
+            .saturating_add(outer.width)
+            .saturating_sub(width)
+            .saturating_sub(1),
+        outer.y,
+        width,
+        1,
+    ))
+}
+
 pub(super) fn resize_popup_pane(
     app: &AppState,
     terminal_runtimes: &TerminalRuntimeRegistry,
@@ -418,11 +439,27 @@ pub(super) fn render_popup_pane(
         .get(&popup.terminal_id)
         .and_then(|terminal| terminal.manual_label.as_deref())
         .unwrap_or("popup");
-    let block = Block::default()
+    let pin_rect = popup_pin_rect(app, area);
+    let title_width = outer
+        .width
+        .saturating_sub(pin_rect.map_or(0, |rect| rect.width));
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(app.palette.accent))
-        .title(pane_border_title(title, outer.width, true).unwrap_or_default())
+        .title(pane_border_title(title, title_width, true).unwrap_or_default())
         .style(Style::default().bg(app.palette.panel_bg));
+    if pin_rect.is_some() {
+        let label = if popup.pinned {
+            POPUP_PINNED_LABEL
+        } else {
+            POPUP_PIN_LABEL
+        };
+        let mut style = Style::default().fg(app.palette.overlay1);
+        if popup.pinned {
+            style = style.fg(app.palette.accent).add_modifier(Modifier::BOLD);
+        }
+        block = block.title(Line::styled(label, style).right_aligned());
+    }
     frame.render_widget(Clear, outer);
     frame.render_widget(block, outer);
     rt.render(frame, inner, !pane_is_scrolled_back(rt));
@@ -971,6 +1008,65 @@ mod tests {
             &app.view.pane_infos,
             &app.view.split_borders,
             frame,
+        );
+    }
+
+    fn popup_render_state(pinned: bool) -> (AppState, TerminalRuntimeRegistry) {
+        let mut app = AppState::test_new();
+        let area = Rect::new(0, 0, 80, 24);
+        let terminal_id = crate::terminal::TerminalId::alloc();
+        app.popup_pane = Some(crate::app::state::PopupPaneState {
+            pane_id: PaneId::alloc(),
+            terminal_id: terminal_id.clone(),
+            width: None,
+            height: None,
+            pinned,
+        });
+        let (_outer, inner) = popup_pane_rects(&app, area).unwrap();
+        app.terminals.insert(
+            terminal_id.clone(),
+            TerminalState::new(terminal_id.clone(), "/tmp".into()),
+        );
+        let mut runtimes = TerminalRuntimeRegistry::new();
+        runtimes.insert(
+            terminal_id,
+            TerminalRuntime::test_with_screen_bytes(inner.width, inner.height, b""),
+        );
+        (app, runtimes)
+    }
+
+    #[tokio::test]
+    async fn popup_pin_control_renders_at_top_right() {
+        let area = Rect::new(0, 0, 80, 24);
+        for (pinned, expected) in [(false, POPUP_PIN_LABEL), (true, POPUP_PINNED_LABEL)] {
+            let (app, runtimes) = popup_render_state(pinned);
+            let pin = popup_pin_rect(&app, area).unwrap();
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+
+            terminal
+                .draw(|frame| render_popup_pane(&app, &runtimes, frame, area))
+                .unwrap();
+
+            let buffer = terminal.backend().buffer();
+            let rendered = (pin.x..pin.x.saturating_add(pin.width))
+                .map(|x| buffer[(x, pin.y)].symbol())
+                .collect::<String>();
+            assert_eq!(rendered, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn popup_pin_rect_is_inside_top_right_border() {
+        let area = Rect::new(0, 0, 80, 24);
+        let (app, _runtimes) = popup_render_state(false);
+        let (outer, _inner) = popup_pane_rects(&app, area).unwrap();
+        let pin = popup_pin_rect(&app, area).unwrap();
+
+        assert_eq!(pin.y, outer.y);
+        assert_eq!(
+            pin.x.saturating_add(pin.width),
+            outer.x.saturating_add(outer.width).saturating_sub(1)
         );
     }
 

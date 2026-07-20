@@ -5732,6 +5732,7 @@ last_pane = "prefix+tab"
                 terminal_id: popup_terminal_id,
                 width: None,
                 height: None,
+                pinned: false,
             });
         };
         install_missing_popup(&mut app);
