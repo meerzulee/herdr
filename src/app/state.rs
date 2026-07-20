@@ -60,6 +60,30 @@ pub(crate) struct PopupPaneState {
     pub width: Option<crate::popup_size::PopupSize>,
     pub height: Option<crate::popup_size::PopupSize>,
     pub pinned: bool,
+    pub outer_rect: Option<Rect>,
+    pub drag: Option<PopupDragState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PopupDragState {
+    pub kind: PopupDragKind,
+    pub start_column: u16,
+    pub start_row: u16,
+    pub start_outer: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupDragKind {
+    Move,
+    Resize(PopupResizeEdges),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PopupResizeEdges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
 }
 
 // ---------------------------------------------------------------------------

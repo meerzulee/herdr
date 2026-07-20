@@ -5788,6 +5788,8 @@ last_pane = "prefix+tab"
                 width: None,
                 height: None,
                 pinned: false,
+                outer_rect: None,
+                drag: None,
             });
         };
         install_missing_popup(&mut app);

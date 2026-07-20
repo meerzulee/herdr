@@ -182,6 +182,8 @@ impl App {
             width: geometry.width,
             height: geometry.height,
             pinned: false,
+            outer_rect: None,
+            drag: None,
         });
         self.state.mode = Mode::Terminal;
         Ok(())
@@ -207,6 +209,8 @@ impl App {
             width: None,
             height: None,
             pinned: false,
+            outer_rect: None,
+            drag: None,
         });
         (pane_id, terminal_id)
     }
@@ -239,6 +243,8 @@ mod tests {
             width: None,
             height: None,
             pinned: false,
+            outer_rect: None,
+            drag: None,
         });
         app
     }

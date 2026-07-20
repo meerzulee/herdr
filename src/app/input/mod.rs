@@ -4,10 +4,12 @@ use bytes::Bytes;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use tracing::warn;
 
+use crate::app::state::{PopupDragKind, PopupDragState, PopupResizeEdges};
 use crate::app::PaneClickState;
 use crate::input::TerminalKey;
 #[cfg(test)]
 use ratatui::layout::Direction;
+use ratatui::layout::Rect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollbarClickTarget {
@@ -25,6 +27,130 @@ enum WheelRouting {
 
 const WORKSPACE_DRAG_THRESHOLD: u16 = 1;
 const TAB_DRAG_THRESHOLD: u16 = 1;
+const POPUP_WHEEL_WIDTH_STEP: u16 = 4;
+const POPUP_WHEEL_HEIGHT_STEP: u16 = 2;
+
+fn point_in_rect(rect: Rect, column: u16, row: u16) -> bool {
+    column >= rect.x
+        && column < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
+fn popup_resize_edges_at(outer: Rect, column: u16, row: u16) -> Option<PopupResizeEdges> {
+    if !point_in_rect(outer, column, row) {
+        return None;
+    }
+    let edges = PopupResizeEdges {
+        left: column == outer.x,
+        right: column == outer.x.saturating_add(outer.width).saturating_sub(1),
+        top: row == outer.y,
+        bottom: row == outer.y.saturating_add(outer.height).saturating_sub(1),
+    };
+    (edges.left || edges.right || edges.top || edges.bottom).then_some(edges)
+}
+
+fn clamp_popup_axis(position: i32, area_start: u16, area_size: u16, popup_size: u16) -> u16 {
+    let min = i32::from(area_start);
+    let max = min + i32::from(area_size.saturating_sub(popup_size));
+    position.clamp(min, max) as u16
+}
+
+fn move_popup_rect(drag: PopupDragState, column: u16, row: u16, area: Rect) -> Rect {
+    let delta_x = i32::from(column) - i32::from(drag.start_column);
+    let delta_y = i32::from(row) - i32::from(drag.start_row);
+    Rect::new(
+        clamp_popup_axis(
+            i32::from(drag.start_outer.x) + delta_x,
+            area.x,
+            area.width,
+            drag.start_outer.width,
+        ),
+        clamp_popup_axis(
+            i32::from(drag.start_outer.y) + delta_y,
+            area.y,
+            area.height,
+            drag.start_outer.height,
+        ),
+        drag.start_outer.width,
+        drag.start_outer.height,
+    )
+}
+
+fn resize_popup_rect(
+    drag: PopupDragState,
+    edges: PopupResizeEdges,
+    column: u16,
+    row: u16,
+    area: Rect,
+) -> Rect {
+    let delta_x = i32::from(column) - i32::from(drag.start_column);
+    let delta_y = i32::from(row) - i32::from(drag.start_row);
+    let area_left = i32::from(area.x);
+    let area_top = i32::from(area.y);
+    let area_right = area_left + i32::from(area.width);
+    let area_bottom = area_top + i32::from(area.height);
+    let mut left = i32::from(drag.start_outer.x);
+    let mut top = i32::from(drag.start_outer.y);
+    let mut right = left + i32::from(drag.start_outer.width);
+    let mut bottom = top + i32::from(drag.start_outer.height);
+    let min_width = i32::from(crate::popup_size::MIN_POPUP_OUTER_WIDTH);
+    let min_height = i32::from(crate::popup_size::MIN_POPUP_OUTER_HEIGHT);
+
+    if edges.left {
+        left = (left + delta_x).clamp(area_left, right - min_width);
+    }
+    if edges.right {
+        right = (right + delta_x).clamp(left + min_width, area_right);
+    }
+    if edges.top {
+        top = (top + delta_y).clamp(area_top, bottom - min_height);
+    }
+    if edges.bottom {
+        bottom = (bottom + delta_y).clamp(top + min_height, area_bottom);
+    }
+
+    Rect::new(
+        left as u16,
+        top as u16,
+        (right - left) as u16,
+        (bottom - top) as u16,
+    )
+}
+
+fn scale_popup_rect(outer: Rect, area: Rect, grow: bool) -> Rect {
+    let width = if grow {
+        outer.width.saturating_add(POPUP_WHEEL_WIDTH_STEP)
+    } else {
+        outer.width.saturating_sub(POPUP_WHEEL_WIDTH_STEP)
+    }
+    .clamp(crate::popup_size::MIN_POPUP_OUTER_WIDTH, area.width);
+    let height = if grow {
+        outer.height.saturating_add(POPUP_WHEEL_HEIGHT_STEP)
+    } else {
+        outer.height.saturating_sub(POPUP_WHEEL_HEIGHT_STEP)
+    }
+    .clamp(crate::popup_size::MIN_POPUP_OUTER_HEIGHT, area.height);
+    let width_delta = i32::from(width) - i32::from(outer.width);
+    let height_delta = i32::from(height) - i32::from(outer.height);
+
+    Rect::new(
+        clamp_popup_axis(
+            i32::from(outer.x) - width_delta / 2,
+            area.x,
+            area.width,
+            width,
+        ),
+        clamp_popup_axis(
+            i32::from(outer.y) - height_delta / 2,
+            area.y,
+            area.height,
+            height,
+        ),
+        width,
+        height,
+    )
+}
 
 fn modified_url_click_modifier() -> KeyModifiers {
     KeyModifiers::CONTROL
@@ -417,32 +543,60 @@ impl App {
         }
     }
 
+    fn handle_active_popup_drag(&mut self, mouse: MouseEvent) -> bool {
+        let Some(drag) = self.state.popup_pane.as_ref().and_then(|popup| popup.drag) else {
+            return false;
+        };
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let area = self.state.view.terminal_area;
+                let outer = match drag.kind {
+                    PopupDragKind::Move => move_popup_rect(drag, mouse.column, mouse.row, area),
+                    PopupDragKind::Resize(edges) => {
+                        resize_popup_rect(drag, edges, mouse.column, mouse.row, area)
+                    }
+                };
+                if let Some(popup) = self.state.popup_pane.as_mut() {
+                    popup.outer_rect = Some(outer);
+                }
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some(popup) = self.state.popup_pane.as_mut() {
+                    popup.drag = None;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn handle_popup_mouse(&mut self, mouse: MouseEvent) {
+        if self.handle_active_popup_drag(mouse) {
+            return;
+        }
         let Some((outer, inner)) =
             crate::ui::popup_pane_rects(&self.state, self.state.view.terminal_area)
         else {
             return;
         };
         let primary_press = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
+        if primary_press {
+            if let Some(popup) = self.state.popup_pane.as_mut() {
+                popup.drag = None;
+            }
+        }
         if primary_press
-            && crate::ui::popup_pin_rect(&self.state, self.state.view.terminal_area).is_some_and(
-                |rect| {
-                    mouse.column >= rect.x
-                        && mouse.column < rect.x.saturating_add(rect.width)
-                        && mouse.row >= rect.y
-                        && mouse.row < rect.y.saturating_add(rect.height)
-                },
-            )
+            && crate::ui::popup_pin_rect(&self.state, self.state.view.terminal_area)
+                .is_some_and(|rect| point_in_rect(rect, mouse.column, mouse.row))
         {
             if let Some(popup) = self.state.popup_pane.as_mut() {
                 popup.pinned = !popup.pinned;
+                popup.drag = None;
             }
             return;
         }
-        let outside = mouse.column < outer.x
-            || mouse.column >= outer.x.saturating_add(outer.width)
-            || mouse.row < outer.y
-            || mouse.row >= outer.y.saturating_add(outer.height);
+        let outside = !point_in_rect(outer, mouse.column, mouse.row);
         if outside {
             let pinned = self
                 .state
@@ -453,6 +607,43 @@ impl App {
                 self.close_popup_pane();
             }
             return;
+        }
+        if mouse.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        {
+            let grow = matches!(mouse.kind, MouseEventKind::ScrollUp);
+            let resized = scale_popup_rect(outer, self.state.view.terminal_area, grow);
+            if let Some(popup) = self.state.popup_pane.as_mut() {
+                popup.outer_rect = Some(resized);
+                popup.drag = None;
+            }
+            return;
+        }
+        if primary_press {
+            if let Some(edges) = popup_resize_edges_at(outer, mouse.column, mouse.row) {
+                let kind = if mouse.modifiers.contains(KeyModifiers::CONTROL) {
+                    Some(PopupDragKind::Resize(edges))
+                } else if edges.top {
+                    Some(PopupDragKind::Move)
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    if let Some(popup) = self.state.popup_pane.as_mut() {
+                        popup.outer_rect = Some(outer);
+                        popup.drag = Some(PopupDragState {
+                            kind,
+                            start_column: mouse.column,
+                            start_row: mouse.row,
+                            start_outer: outer,
+                        });
+                    }
+                    return;
+                }
+            }
         }
         if mouse.column < inner.x
             || mouse.column >= inner.x.saturating_add(inner.width)
@@ -869,6 +1060,18 @@ fn wait_for_file(path: &std::path::Path) -> String {
 mod tests {
     use super::*;
 
+    fn modified_mouse(
+        kind: MouseEventKind,
+        col: u16,
+        row: u16,
+        modifiers: KeyModifiers,
+    ) -> MouseEvent {
+        MouseEvent {
+            modifiers,
+            ..mouse(kind, col, row)
+        }
+    }
+
     fn popup_mouse_test_app() -> App {
         let mut app = app_for_mouse_test();
         let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(40, 10);
@@ -934,6 +1137,152 @@ mod tests {
             .popup_pane
             .as_ref()
             .is_some_and(|popup| !popup.pinned));
+    }
+
+    #[tokio::test]
+    async fn popup_top_border_drag_moves_one_to_one() {
+        let mut app = popup_mouse_test_app();
+        let area = app.state.view.terminal_area;
+        let (outer, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        let grab_column = outer.x.saturating_add(2);
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            grab_column,
+            outer.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            grab_column.saturating_add(5),
+            outer.y.saturating_add(3),
+        ));
+
+        let (moved, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        assert_eq!(moved.x, outer.x + 5);
+        assert_eq!(moved.y, outer.y + 3);
+        assert_eq!(moved.width, outer.width);
+        assert_eq!(moved.height, outer.height);
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            grab_column.saturating_add(5),
+            outer.y.saturating_add(3),
+        ));
+        assert!(app
+            .state
+            .popup_pane
+            .as_ref()
+            .is_some_and(|popup| popup.drag.is_none()));
+    }
+
+    #[tokio::test]
+    async fn popup_ctrl_wheel_scales_around_center() {
+        let mut app = popup_mouse_test_app();
+        let area = app.state.view.terminal_area;
+        let (outer, inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::ScrollUp,
+            inner.x,
+            inner.y,
+            KeyModifiers::CONTROL,
+        ));
+
+        let (grown, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        assert_eq!(grown.x, outer.x - 2);
+        assert_eq!(grown.y, outer.y - 1);
+        assert_eq!(grown.width, outer.width + POPUP_WHEEL_WIDTH_STEP);
+        assert_eq!(grown.height, outer.height + POPUP_WHEEL_HEIGHT_STEP);
+
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::ScrollDown,
+            inner.x,
+            inner.y,
+            KeyModifiers::CONTROL,
+        ));
+
+        let (restored, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        assert_eq!(restored, outer);
+    }
+
+    #[tokio::test]
+    async fn popup_ctrl_drag_bottom_right_resizes_from_grabbed_corner() {
+        let mut app = popup_mouse_test_app();
+        let area = app.state.view.terminal_area;
+        let (outer, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        let right = outer.x + outer.width - 1;
+        let bottom = outer.y + outer.height - 1;
+
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            right,
+            bottom,
+            KeyModifiers::CONTROL,
+        ));
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            right + 5,
+            bottom + 3,
+            KeyModifiers::CONTROL,
+        ));
+
+        let (resized, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        assert_eq!(resized.x, outer.x);
+        assert_eq!(resized.y, outer.y);
+        assert_eq!(resized.width, outer.width + 5);
+        assert_eq!(resized.height, outer.height + 3);
+    }
+
+    #[tokio::test]
+    async fn popup_ctrl_drag_top_left_resizes_from_grabbed_corner() {
+        let mut app = popup_mouse_test_app();
+        let area = app.state.view.terminal_area;
+        let (outer, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            outer.x,
+            outer.y,
+            KeyModifiers::CONTROL,
+        ));
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            outer.x + 3,
+            outer.y + 2,
+            KeyModifiers::CONTROL,
+        ));
+
+        let (resized, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        assert_eq!(resized.x, outer.x + 3);
+        assert_eq!(resized.y, outer.y + 2);
+        assert_eq!(resized.width, outer.width - 3);
+        assert_eq!(resized.height, outer.height - 2);
+    }
+
+    #[tokio::test]
+    async fn popup_ctrl_drag_keeps_minimum_size() {
+        let mut app = popup_mouse_test_app();
+        let area = app.state.view.terminal_area;
+        let (outer, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        let right = outer.x + outer.width - 1;
+        let bottom = outer.y + outer.height - 1;
+
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            right,
+            bottom,
+            KeyModifiers::CONTROL,
+        ));
+        app.handle_mouse(modified_mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            outer.x,
+            outer.y,
+            KeyModifiers::CONTROL,
+        ));
+
+        let (resized, _inner) = crate::ui::popup_pane_rects(&app.state, area).unwrap();
+        assert_eq!(resized.width, crate::popup_size::MIN_POPUP_OUTER_WIDTH);
+        assert_eq!(resized.height, crate::popup_size::MIN_POPUP_OUTER_HEIGHT);
     }
 
     fn test_app() -> App {

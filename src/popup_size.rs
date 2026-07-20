@@ -3,6 +3,9 @@ use std::borrow::Cow;
 use ratatui::layout::Rect;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub(crate) const MIN_POPUP_OUTER_WIDTH: u16 = 6;
+pub(crate) const MIN_POPUP_OUTER_HEIGHT: u16 = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PopupSize {
     Cells(u16),
@@ -52,41 +55,68 @@ pub(crate) fn resolve_popup_geometry(
     height: Option<PopupSize>,
     area: Rect,
 ) -> Option<PopupResolvedGeometry> {
-    let default_width = area.width.saturating_div(2).max(6);
-    let default_height = area.height.saturating_div(2).max(4);
+    let default_width = area.width.saturating_div(2).max(MIN_POPUP_OUTER_WIDTH);
+    let default_height = area.height.saturating_div(2).max(MIN_POPUP_OUTER_HEIGHT);
     let outer_width = width
         .map(|width| width.resolve(area.width))
         .unwrap_or(default_width)
-        .max(6)
+        .max(MIN_POPUP_OUTER_WIDTH)
         .min(area.width);
     let outer_height = height
         .map(|height| height.resolve(area.height))
         .unwrap_or(default_height)
-        .max(4)
+        .max(MIN_POPUP_OUTER_HEIGHT)
         .min(area.height);
-    if outer_width < 6 || outer_height < 4 {
+    if outer_width < MIN_POPUP_OUTER_WIDTH || outer_height < MIN_POPUP_OUTER_HEIGHT {
         return None;
     }
 
-    let outer_x = area.x + (area.width.saturating_sub(outer_width)) / 2;
-    let outer_y = area.y + (area.height.saturating_sub(outer_height)) / 2;
-    let pane_inner_width = outer_width.saturating_sub(2);
-    let pane_inner_height = outer_height.saturating_sub(2);
+    let outer_x = area
+        .x
+        .saturating_add(area.width.saturating_sub(outer_width) / 2);
+    let outer_y = area
+        .y
+        .saturating_add(area.height.saturating_sub(outer_height) / 2);
+    popup_geometry_from_outer(Rect::new(outer_x, outer_y, outer_width, outer_height))
+}
+
+pub(crate) fn resolve_popup_geometry_from_outer(
+    outer: Rect,
+    area: Rect,
+) -> Option<PopupResolvedGeometry> {
+    if area.width < MIN_POPUP_OUTER_WIDTH || area.height < MIN_POPUP_OUTER_HEIGHT {
+        return None;
+    }
+    let width = outer.width.max(MIN_POPUP_OUTER_WIDTH).min(area.width);
+    let height = outer.height.max(MIN_POPUP_OUTER_HEIGHT).min(area.height);
+    let max_x = area.x.saturating_add(area.width.saturating_sub(width));
+    let max_y = area.y.saturating_add(area.height.saturating_sub(height));
+    popup_geometry_from_outer(Rect::new(
+        outer.x.clamp(area.x, max_x),
+        outer.y.clamp(area.y, max_y),
+        width,
+        height,
+    ))
+}
+
+fn popup_geometry_from_outer(outer: Rect) -> Option<PopupResolvedGeometry> {
+    if outer.width < MIN_POPUP_OUTER_WIDTH || outer.height < MIN_POPUP_OUTER_HEIGHT {
+        return None;
+    }
+    let pane_inner_width = outer.width.saturating_sub(2);
+    let pane_inner_height = outer.height.saturating_sub(2);
     let terminal_cols = if pane_inner_width <= 4 {
         pane_inner_width
     } else {
         pane_inner_width.saturating_sub(1)
     };
     let inner = Rect::new(
-        outer_x.saturating_add(1),
-        outer_y.saturating_add(1),
+        outer.x.saturating_add(1),
+        outer.y.saturating_add(1),
         terminal_cols,
         pane_inner_height,
     );
-    Some(PopupResolvedGeometry {
-        outer: Rect::new(outer_x, outer_y, outer_width, outer_height),
-        inner,
-    })
+    Some(PopupResolvedGeometry { outer, inner })
 }
 
 impl Serialize for PopupSize {
@@ -171,13 +201,31 @@ impl schemars::JsonSchema for PopupSize {
 
 #[cfg(test)]
 mod tests {
-    use super::PopupSize;
+    use super::{resolve_popup_geometry_from_outer, PopupSize};
+    use ratatui::layout::Rect;
 
     #[test]
     fn parses_cells_and_percent() {
         assert_eq!(PopupSize::parse_cli("120"), Ok(PopupSize::Cells(120)));
         assert_eq!(PopupSize::parse_cli("80%"), Ok(PopupSize::Percent(80)));
         assert_eq!(PopupSize::Percent(80).resolve(100), 80);
+    }
+
+    #[test]
+    fn explicit_outer_geometry_is_clamped_inside_terminal_area() {
+        let area = Rect::new(10, 5, 80, 24);
+        let geometry = resolve_popup_geometry_from_outer(Rect::new(85, 25, 30, 10), area).unwrap();
+
+        assert_eq!(geometry.outer, Rect::new(60, 19, 30, 10));
+        assert_eq!(geometry.inner, Rect::new(61, 20, 27, 8));
+    }
+
+    #[test]
+    fn explicit_outer_geometry_keeps_minimum_size() {
+        let area = Rect::new(0, 0, 80, 24);
+        let geometry = resolve_popup_geometry_from_outer(Rect::new(20, 10, 1, 1), area).unwrap();
+
+        assert_eq!(geometry.outer, Rect::new(20, 10, 6, 4));
     }
 
     #[test]
