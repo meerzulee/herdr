@@ -34,6 +34,15 @@ If you prefer keyboard-only control, or you want Herdr to stop capturing mouse i
 mouse_capture = false
 ```
 
+To focus split panes by moving the pointer into them, enable focus-follows-mouse:
+
+```toml
+[ui]
+focus_follows_mouse = true
+```
+
+This requires mouse capture. Only pane content participates; moving across the sidebar, borders, gaps, dialogs, or a popup pane does not change split-pane focus.
+
 ## Agent
 
 An agent is a process Herdr recognizes inside a pane. Herdr detects agents from foreground processes, screen manifests, and optional integrations.

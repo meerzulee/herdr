@@ -698,11 +698,14 @@ impl App {
     }
 
     fn focus_pane_before_mouse_press(&mut self, mouse: MouseEvent) {
+        let intentional_pane_press = matches!(
+            mouse.kind,
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Middle)
+        );
+        let hover_pane_focus =
+            self.state.focus_follows_mouse && matches!(mouse.kind, MouseEventKind::Moved);
         if !matches!(self.state.mode, Mode::Terminal | Mode::Resize)
-            || !matches!(
-                mouse.kind,
-                MouseEventKind::Down(MouseButton::Left | MouseButton::Middle)
-            )
+            || !(intentional_pane_press || hover_pane_focus)
         {
             return;
         }
@@ -717,6 +720,17 @@ impl App {
         let Some(ws_idx) = self.state.active else {
             return;
         };
+
+        if hover_pane_focus
+            && self
+                .state
+                .workspaces
+                .get(ws_idx)
+                .and_then(crate::workspace::Workspace::focused_pane_id)
+                == Some(pane_id)
+        {
+            return;
+        }
 
         // Focus through the runtime API before an application can consume its press.
         self.focus_pane_internal_via_api(ws_idx, pane_id);

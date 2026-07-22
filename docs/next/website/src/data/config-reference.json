@@ -594,6 +594,12 @@
           "description": "Capture mouse input for Herdr's mouse UI."
         },
         {
+          "key": "ui.focus_follows_mouse",
+          "type": "boolean",
+          "default": "false",
+          "description": "Focus a pane when the mouse pointer enters its content. Requires mouse capture."
+        },
+        {
           "key": "ui.copy_on_select",
           "type": "boolean",
           "default": "true",

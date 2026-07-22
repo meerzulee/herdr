@@ -270,6 +270,10 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Pane apps like lazygit and btop can still receive mouse when they request it.
 # mouse_capture = true
 
+# Focus a pane when the mouse pointer enters its content area.
+# Requires mouse_capture = true. Sidebar, borders, gaps, dialogs, and popup panes are ignored.
+# focus_follows_mouse = false
+
 # Automatically copy text selected with the mouse.
 # Set false to retain drag or double-click word selection until Ctrl+C,
 # or Cmd+C when the host forwards it, copies and clears it.

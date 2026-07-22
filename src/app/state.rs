@@ -1538,6 +1538,8 @@ pub struct AppState {
     /// Capture mouse input for Herdr's own mouse UI. When false, Herdr only
     /// captures mouse while the focused pane app requests mouse reporting.
     pub mouse_capture: bool,
+    /// Focus panes as the pointer moves into their content area.
+    pub focus_follows_mouse: bool,
     pub copy_on_select: bool,
     pub right_click_passthrough_modifiers: Option<KeyModifiers>,
     pub right_click_passthrough: Option<RightClickPassthroughGesture>,
@@ -1912,6 +1914,7 @@ impl AppState {
             sidebar_spaces: crate::config::SpacesSidebarConfig::default(),
             next_agent_state_change_seq: 0,
             mouse_capture: true,
+            focus_follows_mouse: false,
             copy_on_select: true,
             right_click_passthrough_modifiers: None,
             right_click_passthrough: None,
